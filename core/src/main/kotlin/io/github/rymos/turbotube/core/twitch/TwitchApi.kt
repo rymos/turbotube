@@ -129,15 +129,24 @@ class TwitchApi(private val http: OkHttpClient) {
     }
 
     /**
-     * Finds a way into the stream that carries no ads right now. Twitch hands out ads by the kind
-     * of player that asks; the ones tried here get none or few. If every one carries ads, the
-     * first is used and the [PlaylistCleaner] cuts them out.
+     * Finds a way into the stream. Twitch hands out ads by the kind of player that asks, and the
+     * access points differ in more than ads: "autoplay" never has any, but its quality ladder ends
+     * at 360p. Quality comes first, ad-freeness second — a full picture with ads cut out by
+     * [PlaylistCleaner] beats a small picture without them.
+     *
+     * [adFreeOnly] is for the switch during a break: then only an access point without ads is
+     * worth taking, otherwise the running stream stays where it is.
      *
      * [log] gets one line per access point that was tried; without it a refused access point is
      * invisible and the player ends up on "autoplay" without anyone knowing why.
      */
-    suspend fun stream(login: String, skip: String? = null, log: (String) -> Unit = {}): TwitchStream {
-        var first: TwitchStream? = null
+    suspend fun stream(
+        login: String,
+        skip: String? = null,
+        adFreeOnly: Boolean = false,
+        log: (String) -> Unit = {},
+    ): TwitchStream {
+        val found = ArrayList<Candidate>()
         for (type in PLAYER_TYPES) {
             if (type == skip) continue
             val url = try {
@@ -150,26 +159,46 @@ class TwitchApi(private val http: OkHttpClient) {
                 log("$type: kein Zugang (kein Token)")
                 continue
             }
-            val stream = TwitchStream(url, type)
-            if (first == null) first = stream
+            val master = try {
+                get(url)
+            } catch (e: Exception) {
+                log("$type: Playlist nicht ladbar (${e.message})")
+                continue
+            }
             val ads = try {
-                hasAds(url)
+                inAdBreak(master, url)
             } catch (e: Exception) {
                 log("$type: Werbung nicht prüfbar (${e.message})")
                 null
             }
-            if (ads == false) {
-                log("$type: ohne Werbung")
-                return stream
-            }
-            log("$type: ${if (ads == true) "mit Werbung" else "unbekannt"}")
+            val maxHeight = tallest(master)
+            log("$type: ${if (ads == true) "mit Werbung" else if (ads == false) "ohne Werbung" else "Werbung unbekannt"}, bis ${maxHeight}p")
+            found += Candidate(TwitchStream(url, type), ads, maxHeight)
         }
-        return first ?: throw TwitchException("$login ist gerade nicht live.")
+        val pick = found.firstOrNull { it.ads == false && it.maxHeight >= SMALL_LADDER }
+            ?: found.firstOrNull { it.maxHeight >= SMALL_LADDER }
+            ?: if (adFreeOnly) null else found.firstOrNull { it.ads == false }
+            ?: found.firstOrNull()
+        if (pick == null) {
+            throw TwitchException(
+                if (adFreeOnly) "Gerade kein anderer Zugang ohne Werbung." else "$login ist gerade nicht live.",
+            )
+        }
+        return pick.stream
     }
 
+    /** One way into the stream, with what is known about it before playing. */
+    private data class Candidate(val stream: TwitchStream, val ads: Boolean?, val maxHeight: Int)
+
+    /** The tallest variant a master playlist offers; 0 when it has no resolution at all. */
+    private fun tallest(master: String): Int =
+        RESOLUTION.findAll(master).maxOfOrNull { it.groupValues[2].toIntOrNull() ?: 0 } ?: 0
+
     /** Whether the stream behind this master playlist is showing ads at the moment. */
-    suspend fun hasAds(masterUrl: String): Boolean {
-        val master = get(masterUrl)
+    suspend fun hasAds(masterUrl: String): Boolean = inAdBreak(get(masterUrl), masterUrl)
+
+    /** Same question for a master playlist that is already fetched. */
+    private suspend fun inAdBreak(master: String, masterUrl: String): Boolean {
         val variant = master.lines().map { it.trim() }.firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
             ?: return false
         val playlist = masterUrl.toHttpUrl().resolve(variant) ?: return false
@@ -388,8 +417,14 @@ class TwitchApi(private val http: OkHttpClient) {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
                 "Chrome/131.0.0.0 Safari/537.36"
 
-        /** In this order; "autoplay" mostly comes without ads, but only in low quality. */
+        /** In this order; "autoplay" comes without ads, but its ladder ends at 360p. */
         val PLAYER_TYPES = listOf("embed", "popout", "autoplay")
+
+        /** Below this height an access point does not count as a usable picture (autoplay). */
+        private const val SMALL_LADDER = 720
+
+        /** The resolution of a variant in a master playlist. */
+        private val RESOLUTION = Regex("""RESOLUTION=(\d+)x(\d+)""")
 
         private const val PAGE = 40
         private const val DEVICE_ID_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789"
