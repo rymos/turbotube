@@ -144,6 +144,7 @@ class TwitchApi(private val http: OkHttpClient) {
         login: String,
         skip: String? = null,
         adFreeOnly: Boolean = false,
+        lowNoAds: Boolean = false,
         log: (String) -> Unit = {},
     ): TwitchStream {
         val found = ArrayList<Candidate>()
@@ -175,10 +176,13 @@ class TwitchApi(private val http: OkHttpClient) {
             log("$type: ${if (ads == true) "mit Werbung" else if (ads == false) "ohne Werbung" else "Werbung unbekannt"}, bis ${maxHeight}p")
             found += Candidate(TwitchStream(url, type), ads, maxHeight)
         }
-        val pick = found.firstOrNull { it.ads == false && it.maxHeight >= SMALL_LADDER }
-            ?: found.firstOrNull { it.maxHeight >= SMALL_LADDER }
-            ?: if (adFreeOnly) null else found.firstOrNull { it.ads == false }
-            ?: found.firstOrNull()
+        val pick = when {
+            // During a break the picture matters more than its size: no ads at any quality
+            lowNoAds -> found.firstOrNull { it.ads == false }
+            else -> found.firstOrNull { it.ads == false && it.maxHeight >= SMALL_LADDER }
+                ?: found.firstOrNull { it.maxHeight >= SMALL_LADDER }
+                ?: if (adFreeOnly) null else found.firstOrNull { it.ads == false }
+        } ?: found.firstOrNull()
         if (pick == null) {
             throw TwitchException(
                 if (adFreeOnly) "Gerade kein anderer Zugang ohne Werbung." else "$login ist gerade nicht live.",
