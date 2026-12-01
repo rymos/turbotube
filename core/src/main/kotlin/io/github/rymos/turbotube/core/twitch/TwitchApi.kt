@@ -132,15 +132,37 @@ class TwitchApi(private val http: OkHttpClient) {
      * Finds a way into the stream that carries no ads right now. Twitch hands out ads by the kind
      * of player that asks; the ones tried here get none or few. If every one carries ads, the
      * first is used and the [PlaylistCleaner] cuts them out.
+     *
+     * [log] gets one line per access point that was tried; without it a refused access point is
+     * invisible and the player ends up on "autoplay" without anyone knowing why.
      */
-    suspend fun stream(login: String, skip: String? = null): TwitchStream {
+    suspend fun stream(login: String, skip: String? = null, log: (String) -> Unit = {}): TwitchStream {
         var first: TwitchStream? = null
         for (type in PLAYER_TYPES) {
             if (type == skip) continue
-            val url = runCatching { playlistUrl(login, type) }.getOrNull() ?: continue
+            val url = try {
+                playlistUrl(login, type)
+            } catch (e: Exception) {
+                log("$type: kein Zugang (${e.message})")
+                continue
+            }
+            if (url == null) {
+                log("$type: kein Zugang (kein Token)")
+                continue
+            }
             val stream = TwitchStream(url, type)
             if (first == null) first = stream
-            if (runCatching { !hasAds(url) }.getOrDefault(false)) return stream
+            val ads = try {
+                hasAds(url)
+            } catch (e: Exception) {
+                log("$type: Werbung nicht prüfbar (${e.message})")
+                null
+            }
+            if (ads == false) {
+                log("$type: ohne Werbung")
+                return stream
+            }
+            log("$type: ${if (ads == true) "mit Werbung" else "unbekannt"}")
         }
         return first ?: throw TwitchException("$login ist gerade nicht live.")
     }

@@ -122,7 +122,7 @@ class TwitchPlayer(
         loadJob?.cancel()
         if (stream == null) onState(State.Loading)
         loadJob = scope.launch {
-            val found = runCatching { api.stream(login, skip) }.getOrElse {
+            val found = runCatching { api.stream(login, skip) { Log.i(TAG, "Zugang-Prüfung $it") } }.getOrElse {
                 if (stream == null) onState(State.Failed(it.message ?: "Der Stream lässt sich nicht laden."))
                 return@launch
             }
