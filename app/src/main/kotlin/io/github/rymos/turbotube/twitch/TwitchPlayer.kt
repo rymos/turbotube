@@ -118,12 +118,12 @@ class TwitchPlayer(
         exoPlayer.release()
     }
 
-    private fun load(skip: String?, adFreeOnly: Boolean = false) {
+    private fun load(skip: String?, adFreeOnly: Boolean = false, lowNoAds: Boolean = false) {
         loadJob?.cancel()
         if (stream == null) onState(State.Loading)
         loadJob = scope.launch {
             val found = runCatching {
-                api.stream(login, skip, adFreeOnly) { Log.i(TAG, "Zugang-Prüfung $it") }
+                api.stream(login, skip, adFreeOnly, lowNoAds) { Log.i(TAG, "Zugang-Prüfung $it") }
             }.getOrElse {
                 if (stream == null) onState(State.Failed(it.message ?: "Der Stream lässt sich nicht laden."))
                 return@launch
@@ -139,6 +139,9 @@ class TwitchPlayer(
             .setAllowChunklessPreparation(true)
             .createMediaSource(MediaItem.fromUri(found.url))
         exoPlayer.setMediaSource(source)
+        // Straight to the live edge: after a break the old position is minutes behind, and the
+        // player would sit in the buffer instead of showing the stream.
+        exoPlayer.seekToDefaultPosition()
         exoPlayer.prepare()
         exoPlayer.play()
         watchForBetterStream()
@@ -148,13 +151,16 @@ class TwitchPlayer(
         if (inBreak == adBreak) return
         adBreak = inBreak
         if (inBreak) {
-            onState(State.AdBreak)
             if (!triedSwitchThisBreak) {
                 triedSwitchThisBreak = true
-                // Another way into the stream often has no ads during this break; one that only
-                // brings 360p is no help, so the running stream stays if nothing better is free
-                load(skip = stream?.playerType, adFreeOnly = true)
+                // Better a 360p picture than a black screen: while the break runs, switch to the
+                // access point without ads. Back to full quality follows once the break is over.
+                Log.i(TAG, "Werbepause: Umschalten auf einen werbefreien Zugang")
+                load(skip = stream?.playerType, lowNoAds = true)
             }
+            // The break state only shows while the picture really stopped; a switched stream
+            // keeps playing the channel and must not be covered by the notice.
+            onState(if (exoPlayer.playbackState == Player.STATE_READY) State.Playing else State.AdBreak)
         } else {
             triedSwitchThisBreak = false
             onState(if (exoPlayer.playbackState == Player.STATE_READY) State.Playing else State.Loading)
@@ -162,8 +168,8 @@ class TwitchPlayer(
     }
 
     /**
-     * "autoplay" is the last resort: it has no ads, but only 360p. While it plays, look now and
-     * then for a fuller picture — ads or not, a cut-out ad break at 1080p beats 360p.
+     * "autoplay" is the last resort: no ads, but only 360p. While it plays, look now and then
+     * for a fuller picture — ads or not, a cut-out ad break at 1080p beats 360p.
      */
     private fun watchForBetterStream() {
         backJob?.cancel()
@@ -177,6 +183,7 @@ class TwitchPlayer(
                 if (better.playerType != current.playerType &&
                     TwitchApi.PLAYER_TYPES.indexOf(better.playerType) < TwitchApi.PLAYER_TYPES.indexOf(current.playerType)
                 ) {
+                    Log.i(TAG, "Zurück auf vollen Bild: ${better.playerType}")
                     play(better)
                     return@launch
                 }

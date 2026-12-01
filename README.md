@@ -43,9 +43,10 @@ subscriptions, watch history and all settings included.
 - `core/` holds the update checker that reads the GitHub releases, with tests. It evaluates the
   recent releases and picks the highest build — "the newest release" is not the same thing.
 - `twitch/` is the Twitch side: a custom Compose UI plus a Media3 player. `core/twitch/TwitchApi`
-  queries Twitch's internal API anonymously and looks for a playback access point that currently
-  carries no ads. Ads that still slip into the stream are cut out of the playlist by
-  `PlaylistCleaner` before the player sees it (covered by tests).
+  queries Twitch's internal API anonymously and picks a playback access point: full quality first
+  (1080p), ad-freeness second — the `autoplay` access point never has ads but only 360p, so it is
+  the last resort and only used while an ad break runs. Ads that still slip into the stream are cut
+  out of the playlist by `PlaylistCleaner` before the player sees it (covered by tests).
 - Links outside YouTube open in the system browser instead of the WebView.
 - If Android's WebView renderer dies (low memory, or a page takes it down), the app builds a fresh
   WebView in the background and reloads the same page instead of crashing.
