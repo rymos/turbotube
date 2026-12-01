@@ -27,8 +27,9 @@ import kotlinx.coroutines.launch
 
 /**
  * Plays one live channel. Ads are kept out in two steps: [TwitchApi.stream] picks a way into the
- * stream that currently has none, and [AdFilterDataSource] cuts out what still gets through. When
- * a break starts anyway, the player tries once to switch to another way in.
+ * stream that carries the full picture ([AdFilterDataSource] cuts out what still gets through), and
+ * during a break the playlist is watched from the outside so the player is moved on as soon as the
+ * break is over — instead of waiting in a black picture.
  */
 class TwitchPlayer(
     context: Context,
@@ -46,19 +47,21 @@ class TwitchPlayer(
 
     private val main = Handler(Looper.getMainLooper())
     private val cleaner = PlaylistCleaner()
+    private val http = DefaultHttpDataSource.Factory()
+        .setUserAgent(TwitchApi.USER_AGENT)
+        .setAllowCrossProtocolRedirects(true)
     private var stream: TwitchStream? = null
     private var adBreak = false
-    private var triedSwitchThisBreak = false
     private var errorsInRow = 0
     private var loadJob: Job? = null
     private var backJob: Job? = null
 
-    private val dataSources = AdFilterDataSource.Factory(
-        DefaultHttpDataSource.Factory()
-            .setUserAgent(TwitchApi.USER_AGENT)
-            .setAllowCrossProtocolRedirects(true),
-        cleaner,
-    ) { inBreak -> main.post { onAdBreak(inBreak) } }
+    /** Looks at the stream playlist while a break runs. */
+    private var probeJob: Job? = null
+
+    private val dataSources = AdFilterDataSource.Factory(http, cleaner) { inBreak ->
+        main.post { onAdBreak(inBreak) }
+    }
 
     val exoPlayer: ExoPlayer = ExoPlayer.Builder(context).build().apply {
         playWhenReady = true
@@ -114,6 +117,7 @@ class TwitchPlayer(
     fun release() {
         loadJob?.cancel()
         backJob?.cancel()
+        probeJob?.cancel()
         main.removeCallbacksAndMessages(null)
         exoPlayer.release()
     }
@@ -151,19 +155,43 @@ class TwitchPlayer(
         if (inBreak == adBreak) return
         adBreak = inBreak
         if (inBreak) {
-            if (!triedSwitchThisBreak) {
-                triedSwitchThisBreak = true
-                // Better a 360p picture than a black screen: while the break runs, switch to the
-                // access point without ads. Back to full quality follows once the break is over.
-                Log.i(TAG, "Werbepause: Umschalten auf einen werbefreien Zugang")
-                load(skip = stream?.playerType, lowNoAds = true)
-            }
-            // The break state only shows while the picture really stopped; a switched stream
-            // keeps playing the channel and must not be covered by the notice.
+            // Every way into the stream carries the same break, so switching helps nothing. Watch
+            // the playlist from the outside and move the player on the moment the break is over;
+            // until then the last picture stands still, the screen does not go black.
+            Log.i(TAG, "Werbepause beginnt")
             onState(if (exoPlayer.playbackState == Player.STATE_READY) State.Playing else State.AdBreak)
+            watchBreak()
         } else {
-            triedSwitchThisBreak = false
+            probeJob?.cancel()
             onState(if (exoPlayer.playbackState == Player.STATE_READY) State.Playing else State.Loading)
+        }
+    }
+
+    /**
+     * Reads the stream playlist every couple of seconds while a break runs. As soon as it is clean
+     * again the player jumps to the live edge: what it still holds is minutes behind, and waiting
+     * for the player's own next playlist request would leave the picture frozen.
+     */
+    private fun watchBreak() {
+        probeJob?.cancel()
+        val url = stream?.url ?: return
+        probeJob = scope.launch {
+            while (true) {
+                delay(BREAK_POLL_MS)
+                val clean = runCatching { !api.hasAds(url) }.getOrDefault(false)
+                Log.i(TAG, "Werbepause: Prüfung → ${if (clean) "vorbei" else "läuft noch"}")
+                if (!clean) continue
+                main.post {
+                    if (!adBreak) return@post
+                    adBreak = false
+                    Log.i(TAG, "Werbepause vorbei, springe ans Live-Ende")
+                    exoPlayer.seekToDefaultPosition()
+                    exoPlayer.prepare()
+                    exoPlayer.play()
+                    onState(State.Playing)
+                }
+                return@launch
+            }
         }
     }
 
@@ -218,6 +246,9 @@ class TwitchPlayer(
         const val REFRESH_EVERY = 4
         const val RETRY_DELAY_MS = 1_000L
         const val BETTER_STREAM_CHECK_MS = 60_000L
+
+        /** How often a running ad break is looked at, so the picture comes back right after it. */
+        const val BREAK_POLL_MS = 1_000L
 
         /** A video format in one line, for the log. */
         fun format(format: Format): String =
