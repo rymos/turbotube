@@ -5,9 +5,14 @@ package io.github.rymos.turbotube.twitch
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
+import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -66,6 +71,23 @@ class TwitchPlayer(
             }
 
             override fun onPlayerError(error: PlaybackException) = recover(error)
+
+            // Which way into the stream is playing, and in which resolution. A low picture can
+            // be a poor quality ladder or a track selection that never climbs; the log tells
+            // the two apart without guessing.
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                Log.i(TAG, "Bild: ${videoSize.width}x${videoSize.height}")
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                for (group in tracks.groups) {
+                    if (group.type != C.TRACK_TYPE_VIDEO) continue
+                    for (i in 0 until group.length) {
+                        if (!group.isTrackSelected(i)) continue
+                        Log.i(TAG, "Spur: ${format(group.getTrackFormat(i))}")
+                    }
+                }
+            }
         })
     }
 
@@ -82,6 +104,8 @@ class TwitchPlayer(
 
     /** Caps the picture at this many lines (1080, 720 …); null lets the player choose. */
     fun setMaxHeight(height: Int?) {
+        Log.i(TAG, "Grenze: ${height?.let { "${it}p" } ?: "keine"}")
+
         val params = exoPlayer.trackSelectionParameters.buildUpon()
         if (height == null) params.clearVideoSizeConstraints() else params.setMaxVideoSize(Int.MAX_VALUE, height)
         exoPlayer.trackSelectionParameters = params.build()
@@ -108,6 +132,7 @@ class TwitchPlayer(
 
     private fun play(found: TwitchStream) {
         stream = found
+        Log.i(TAG, "Zugang: ${found.playerType}")
         val source = HlsMediaSource.Factory(dataSources)
             .setAllowChunklessPreparation(true)
             .createMediaSource(MediaItem.fromUri(found.url))
@@ -178,9 +203,16 @@ class TwitchPlayer(
     }
 
     private companion object {
+        const val TAG = "Turbotube"
         const val MAX_ERRORS = 30
         const val REFRESH_EVERY = 4
         const val RETRY_DELAY_MS = 1_000L
         const val BETTER_STREAM_CHECK_MS = 60_000L
+
+        /** A video format in one line, for the log. */
+        fun format(format: Format): String =
+            "${format.width}x${format.height} " +
+                "${format.frameRate?.toInt() ?: "?"}fps " +
+                "${format.bitrate?.div(1000) ?: "?"}kbit/s codec=${format.codecs ?: "?"}"
     }
 }
