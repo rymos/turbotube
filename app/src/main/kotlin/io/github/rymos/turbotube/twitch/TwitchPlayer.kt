@@ -118,11 +118,13 @@ class TwitchPlayer(
         exoPlayer.release()
     }
 
-    private fun load(skip: String?) {
+    private fun load(skip: String?, adFreeOnly: Boolean = false) {
         loadJob?.cancel()
         if (stream == null) onState(State.Loading)
         loadJob = scope.launch {
-            val found = runCatching { api.stream(login, skip) { Log.i(TAG, "Zugang-Prüfung $it") } }.getOrElse {
+            val found = runCatching {
+                api.stream(login, skip, adFreeOnly) { Log.i(TAG, "Zugang-Prüfung $it") }
+            }.getOrElse {
                 if (stream == null) onState(State.Failed(it.message ?: "Der Stream lässt sich nicht laden."))
                 return@launch
             }
@@ -149,8 +151,9 @@ class TwitchPlayer(
             onState(State.AdBreak)
             if (!triedSwitchThisBreak) {
                 triedSwitchThisBreak = true
-                // Another way into the stream often has no ads during this break
-                load(skip = stream?.playerType)
+                // Another way into the stream often has no ads during this break; one that only
+                // brings 360p is no help, so the running stream stays if nothing better is free
+                load(skip = stream?.playerType, adFreeOnly = true)
             }
         } else {
             triedSwitchThisBreak = false
@@ -159,8 +162,8 @@ class TwitchPlayer(
     }
 
     /**
-     * "autoplay" streams only come in low quality. While one plays, look now and then whether the
-     * full-quality way in is free of ads again and go back to it.
+     * "autoplay" is the last resort: it has no ads, but only 360p. While it plays, look now and
+     * then for a fuller picture — ads or not, a cut-out ad break at 1080p beats 360p.
      */
     private fun watchForBetterStream() {
         backJob?.cancel()
