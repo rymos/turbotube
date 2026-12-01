@@ -174,7 +174,7 @@ fun TwitchPlayerScreen(controller: TwitchController, channel: TwitchChannel) {
             when (val current = state) {
                 TwitchPlayer.State.Loading -> Notice("${channel.displayName} wird geladen …", Modifier.align(Alignment.Center))
                 TwitchPlayer.State.AdBreak -> Notice(
-                    "Werbepause – wird umgangen, gleich geht es weiter.",
+                    "Werbepause – das Bild steht kurz, gleich geht es weiter.",
                     Modifier.align(Alignment.TopCenter).padding(top = 24.dp),
                 )
                 is TwitchPlayer.State.Failed -> Notice(current.message, Modifier.align(Alignment.Center))
